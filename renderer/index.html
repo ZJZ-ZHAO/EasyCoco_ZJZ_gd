@@ -77,8 +77,7 @@
     </div>
     <div id="tabBlocks" style="display:none; flex:1; flex-direction:column;">
       <div id="blocklyDiv" style="flex:1; min-height:0;"></div>
-    </div>
-  </div>
+    </div>  </div>
 
   <!-- 右侧：工具栏 + 属性编辑器 + 日志 -->
   <div id="rightPanel">
@@ -128,28 +127,36 @@
       log(`工具链 ${data.stage}: ${(data.p * 100).toFixed(0)}%`));
     window.api.onBuildLog(message => log(message));
 
-    // 选项卡切换
+    <!-- 选项卡切换 -->
     function switchTab(name) {
       document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
       const active = name === 'design'
         ? document.querySelector('.tab:first-child')
         : document.querySelector('.tab:last-child');
       if (active) active.classList.add('active');
-      document.getElementById('tabDesign').style.display = name === 'design' ? 'flex' : 'none';
-      document.getElementById('tabBlocks').style.display = name === 'blocks' ? 'flex' : 'none';
-      if (name === 'blocks') {
+
+      const tabDesign = document.getElementById('tabDesign');
+      const tabBlocks = document.getElementById('tabBlocks');
+
+      if (name === 'design') {
+        tabDesign.style.display = 'flex';
+        tabBlocks.style.display = 'none';
+      } else {
+        // 积木标签：先显示容器，强制重流，再初始化 Blockly
+        tabDesign.style.display = 'none';
+        tabBlocks.style.display = 'flex';
+        // 强制浏览器重新计算布局，确保 flex 尺寸生效
+        tabBlocks.offsetHeight;
+
         if (!window.workspace) {
-          // 先让浏览器应用 display:flex 布局，再初始化 Blockly，避免尺寸为 0
-          requestAnimationFrame(() => {
-            window.initBlocks();
-            requestAnimationFrame(() => {
-              window.workspace.resize();
-            });
-          });
+          setTimeout(() => {
+            const ws = window.initBlocks();
+            if (ws) {
+              setTimeout(() => ws.resize(), 50);
+            }
+          }, 100);
         } else {
-          requestAnimationFrame(() => {
-            window.workspace.resize();
-          });
+          setTimeout(() => window.workspace.resize(), 50);
         }
       }
     }

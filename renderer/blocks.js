@@ -154,19 +154,19 @@ let workspace = null;
 
 function initBlocks() {
   if (workspace) return workspace;
-  workspace = Blockly.inject('blocklyDiv', {
-    toolbox: document.getElementById('toolbox'),
-    grid: { spacing: 20, length: 3, colour: '#ccc', snap: true },
-    zoom: { controls: true, wheel: true, startScale: 1.0, maxScale: 3, minScale: 0.5 },
-    trashcan: true,
-    media: '../node_modules/blockly/media/',
-    toolboxPosition: Blockly.ToolboxPosition.START,
-    comments: false,
-    sounds: false
-  });
-  window.workspace = workspace;
+  try {
+    workspace = Blockly.inject('blocklyDiv', {
+      toolbox: document.getElementById('toolbox'),
+      grid: { spacing: 20, length: 3, colour: '#ccc', snap: true },
+      zoom: { controls: true, wheel: true },
+      trashcan: true,
+      media: '../node_modules/blockly/media/',
+      comments: false,
+      sounds: false
+    });
+    window.workspace = workspace;
 
-  {
+    // 创建默认积木块
     const event = workspace.newBlock('event_btn_click');
     const setText = workspace.newBlock('set_text');
     const text = workspace.newBlock('text');
@@ -175,9 +175,12 @@ function initBlocks() {
     event.getInput('DO').connection.connect(setText.previousConnection);
     [text, setText, event].forEach(block => block.initSvg());
     event.render();
-  }
 
-  return workspace;
+    return workspace;
+  } catch (e) {
+    console.error('Blockly 初始化失败:', e);
+    return null;
+  }
 }
 
 // 暴露初始化函数，供 index.html 在首次切换到积木标签时调用
