@@ -1,0 +1,214 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <title>CoCo Desktop — UI 设计器</title>
+  <script src="../node_modules/blockly/blockly_compressed.js"></script>
+  <script src="../node_modules/blockly/blocks_compressed.js"></script>
+  <script src="../node_modules/blockly/msg/zh-hans.js"></script>
+  <style>
+    body { margin: 0; display: flex; height: 100vh; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; overflow: hidden; }
+
+    /* 左侧控件面板 */
+    #widgetPanel { width: 220px; border-right: 1px solid #ddd; display: flex; flex-direction: column; background: #fafafa; box-sizing: border-box; }
+    .panel-title { font-weight: 700; padding: 12px 14px; border-bottom: 1px solid #ddd; font-size: 14px; background: #f0f0f0; }
+    .widget-item { display: flex; align-items: center; gap: 8px; padding: 10px 14px; cursor: grab; border-bottom: 1px solid #eee; user-select: none; font-size: 13px; }
+    .widget-item:hover { background: #eef4ff; }
+    .widget-item.dragging { opacity: 0.6; background: #e0e0e0; }
+    .widget-icon { font-size: 16px; }
+    .widget-label { flex: 1; }
+
+    /* 中间：设计器 + 积木区域 */
+    #center { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+    #tabs { display: flex; border-bottom: 1px solid #ddd; }
+    .tab { flex: 1; padding: 10px; cursor: pointer; text-align: center; font-size: 13px; color: #666; border-bottom: 2px solid transparent; }
+    .tab.active { color: #1a73e8; border-bottom: 2px solid #1a73e8; font-weight: 600; background: #f5f5f5; }
+    .tab:hover:not(.active) { background: #f0f0f0; color: #333; }
+
+    #designerCanvas { flex: 1; border: 2px dashed #ccc; background: #f5f5f5; position: relative; overflow: auto; display: flex; align-items: flex-start; justify-content: flex-start; padding: 16px; box-sizing: border-box; }
+    #designerCanvas:empty::before { content: '将左侧控件拖入此处进行 UI 设计'; color: #999; font-size: 14px; pointer-events: none; }
+
+    .design-widget { position: absolute; display: flex; align-items: center; justify-content: center; font-size: 12px; color: #fff; user-select: none; border-radius: 4px; border: 1px solid rgba(255,255,255,0.6); box-sizing: border-box; cursor: move; overflow: hidden; }
+    .design-widget.selected { outline: 2px solid #1a73e8; }
+    .design-widget div { pointer-events: none; text-align: center; white-space: pre-line; padding: 4px; line-height: 1.3; }
+
+    #blocklyDiv { flex: 1; border-top: 1px solid #ddd; background: #fff; }
+
+    /* 右侧属性 + 日志 */
+    #rightPanel { width: 300px; border-left: 1px solid #ddd; display: flex; flex-direction: column; background: #fafafa; box-sizing: border-box; }
+    #propPanel { flex: 1; overflow-y: auto; padding: 14px; }
+    .prop-empty { color: #999; font-size: 13px; }
+    .prop-form { display: flex; flex-direction: column; gap: 10px; }
+    .prop-row { display: flex; flex-direction: column; gap: 4px; }
+    .prop-row label { font-size: 12px; color: #555; font-weight: 600; }
+    .prop-row input, .prop-row select { padding: 6px 8px; font-size: 13px; border: 1px solid #ccc; border-radius: 4px; }
+    .prop-delete { margin-top: 8px; padding: 6px 12px; background: #dc3545; color: #fff; border: none; border-radius: 4px; cursor: pointer; font-size: 12px; }
+    .prop-delete:hover { background: #b02a37; }
+    #log { height: 40%; min-height: 220px; border-top: 1px solid #ddd; background: #1e1e1e; color: #0f0; font-size: 12px; padding: 8px; overflow: auto; white-space: pre-wrap; }
+
+    button { padding: 10px 14px; cursor: pointer; border: 1px solid #ccc; background: #fff; border-radius: 4px; font-size: 13px; }
+    button:hover { background: #f0f0f0; }
+    button.primary { background: #1a73e8; color: #fff; border-color: #1a73e8; }
+    button.primary:hover { background: #1557b0; }
+
+    .toolbar { padding: 10px 14px; border-bottom: 1px solid #ddd; display: flex; gap: 8px; flex-wrap: wrap; background: #f0f0f0; }
+  </style>
+</head>
+<body>
+  <!-- 左侧：控件面板 -->
+  <div id="widgetPanel"></div>
+
+  <!-- 中间：设计器选项卡 + 画布 + Blockly 积木 -->
+  <div id="center">
+    <div id="tabs">
+      <div class="tab active" onclick="switchTab('design')">UI 设计器</div>
+      <div class="tab" onclick="switchTab('blocks')">积木逻辑</div>
+    </div>
+    <div id="tabDesign" style="flex:1; display:flex; flex-direction:column;">
+      <div class="toolbar">
+        <button class="primary" id="btnExportXml">导出 XML 布局</button>
+        <button id="btnClearCanvas">清空画布</button>
+        <button id="btnSaveDesign">保存设计</button>
+        <button id="btnLoadDesign">打开设计</button>
+        <span style="flex:1"></span>
+        <span id="widgetCount" style="font-size:12px; color:#666;">控件数：0</span>
+      </div>
+      <div id="designerCanvas" style="flex:1"></div>
+    </div>
+    <div id="tabBlocks" style="display:none; flex:1; flex-direction:column;">
+      <div id="blocklyDiv" style="flex:1; min-height:0;"></div>
+    </div>
+  </div>
+
+  <!-- 右侧：工具栏 + 属性编辑器 + 日志 -->
+  <div id="rightPanel">
+    <div class="toolbar" style="padding:10px 14px;">
+      <button id="btnToolchain" style="flex:1;">1. 安装工具链</button>
+      <button id="btnBuild" style="flex:1; margin-left:8px;">2. 打包 APK</button>
+    </div>
+    <div id="propPanel"></div>
+    <div id="log"></div>
+  </div>
+
+  <xml xmlns="https://developers.google.com/blockly/xml" id="toolbox" style="display:none">
+    <category name="事件" colour="120">
+      <block type="event_on_create"></block>
+      <block type="event_btn_click"></block>
+    </category>
+    <category name="控件" colour="200">
+      <block type="set_text"></block>
+    </category>
+    <category name="逻辑" colour="210">
+      <block type="logic_boolean"></block>
+      <block type="logic_compare"></block>
+      <block type="logic_and"></block>
+      <block type="logic_or"></block>
+      <block type="logic_not"></block>
+      <block type="logic_if"></block>
+      <block type="logic_if_else"></block>
+    </category>
+    <category name="文本" colour="160">
+      <block type="text">
+        <field name="TEXT">Hello CoCo!</field>
+      </block>
+    </category>
+  </xml>
+
+  <script src="blocks.js"></script>
+  <script src="designer.js"></script>
+  <script src="generator.js"></script>
+  <script>
+    const logEl = document.getElementById('log');
+    const log = message => {
+      logEl.textContent += message + '\n';
+      logEl.scrollTop = logEl.scrollHeight;
+    };
+
+    window.api.onToolchainProgress(data =>
+      log(`工具链 ${data.stage}: ${(data.p * 100).toFixed(0)}%`));
+    window.api.onBuildLog(message => log(message));
+
+    // 选项卡切换
+    function switchTab(name) {
+      document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
+      const active = name === 'design'
+        ? document.querySelector('.tab:first-child')
+        : document.querySelector('.tab:last-child');
+      if (active) active.classList.add('active');
+      document.getElementById('tabDesign').style.display = name === 'design' ? 'flex' : 'none';
+      document.getElementById('tabBlocks').style.display = name === 'blocks' ? 'flex' : 'none';
+      if (name === 'blocks') {
+        if (!window.workspace) {
+          // 先让浏览器应用 display:flex 布局，再初始化 Blockly，避免尺寸为 0
+          requestAnimationFrame(() => {
+            window.initBlocks();
+            requestAnimationFrame(() => {
+              window.workspace.resize();
+            });
+          });
+        } else {
+          requestAnimationFrame(() => {
+            window.workspace.resize();
+          });
+        }
+      }
+    }
+
+    // 窗口大小改变时重新调整 Blockly 尺寸
+    window.addEventListener('resize', () => {
+      if (window.workspace && document.getElementById('tabBlocks').style.display !== 'none') {
+        window.workspace.resize();
+      }
+    });
+
+    document.getElementById('btnExportXml').onclick = () => {
+      const xml = window.uiDesigner.exportXml();
+      if (!xml) { log('画布为空，请先拖入控件'); return; }
+      log('生成的 XML 布局:\n' + xml);
+      navigator.clipboard.writeText(xml).then(() => log('XML 已复制到剪贴板'));
+    };
+
+    document.getElementById('btnClearCanvas').onclick = () => {
+      if (confirm('确定要清空画布吗？')) {
+        window.uiDesigner.setWidgets([]);
+        document.getElementById('widgetCount').textContent = '控件数：0';
+        log('画布已清空');
+      }
+    };
+
+    document.getElementById('btnSaveDesign').onclick = async () => {
+      await window.uiDesigner.saveDesign();
+    };
+
+    document.getElementById('btnLoadDesign').onclick = async () => {
+      await window.uiDesigner.loadDesign();
+    };
+
+    // 工具链与打包按钮（保留原功能，移至右侧顶部）
+    document.getElementById('btnToolchain').onclick = async () => {
+      log('开始安装工具链...');
+      try {
+        await window.api.ensureToolchain();
+        log('工具链就绪');
+      } catch (e) {
+        log('失败: ' + e.message);
+      }
+    };
+
+    document.getElementById('btnBuild').onclick = async () => {
+      const xml = window.generateXml ? window.generateXml() : '';
+      const code = window.generateJava();
+      log('生成的 XML 布局:\n' + xml);
+      log('生成的 Java:\n' + code);
+      try {
+        const apk = await window.api.build({ javaCode: code, xmlLayout: xml, projectName: 'DemoApp' });
+        log('APK 输出: ' + apk);
+      } catch (e) {
+        log('打包失败: ' + e.message);
+      }
+    };
+
+    // 初始化 Blockly 积木区（在切换到积木标签时首次渲染，避免隐藏元素尺寸问题）
+  </script>
+</body>
+</html>

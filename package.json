@@ -1,0 +1,17 @@
+{
+  "name": "coco-desktop",
+  "version": "0.1.0",
+  "description": "Blockly-based Android APK builder desktop app",
+  "main": "main/index.js",
+  "scripts": {
+    "start": "electron ."
+  },
+  "dependencies": {
+    "adm-zip": "^0.5.12",
+    "blockly": "^10.4.0",
+    "fs-extra": "^11.2.0"
+  },
+  "devDependencies": {
+    "electron": "^28.0.0"
+  }
+}

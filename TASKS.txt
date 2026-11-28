@@ -1,0 +1,610 @@
+以下是一套可运行的最小实现，覆盖你确认的全部技术路线：Electron 桌面外壳、Blockly 纯积木编辑、无 Gradle 本地打包、工具链自动下载。代码按文件组织，可直接作为项目骨架使用。受篇幅限制，UI 设计器仅提供最小拖拽骨架，积木覆盖“按钮点击→改文本”这一条完整闭环。
+
+项目结构与依赖
+text
+coco-desktop/
+├── package.json
+├── main/
+│   ├── index.js
+│   ├── toolchain/
+│   │   ├── download.js
+│   │   ├── jdk.js
+│   │   └── sdk.js
+│   └── builder/
+│       ├── build.js
+│       └── keystore.js
+├── renderer/
+│   ├── index.html
+│   ├── generator.js
+│   └── blocks.js
+└── templates/
+    ├── AndroidManifest.xml
+    ├── res/layout/main.xml
+    └── java/MainActivity.java.tpl
+json
+// package.json
+{
+  "name": "coco-desktop",
+  "version": "0.1.0",
+  "main": "main/index.js",
+  "scripts": { "start": "electron ." },
+  "dependencies": {
+    "electron": "^28.0.0",
+    "fs-extra": "^11.2.0",
+    "adm-zip": "^0.5.12",
+    "blockly": "^10.4.0"
+  }
+}
+主进程：入口与工具链
+javascript
+// main/index.js
+const { app, BrowserWindow, ipcMain } = require('electron');
+const path = require('path');
+const { ensureJDK } = require('./toolchain/jdk');
+const { ensureSDK } = require('./toolchain/sdk');
+const { buildApk } = require('./builder/build');
+
+let win;
+let toolchain = null;
+
+function createWindow() {
+  win = new BrowserWindow({
+    width: 1400, height: 900,
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false
+    }
+  });
+  win.loadFile(path.join(__dirname, '../renderer/index.html'));
+}
+
+// preload.js（只需暴露 ipcRenderer）
+// const { contextBridge, ipcRenderer } = require('electron');
+// contextBridge.exposeInMainWorld('api', {
+//   ensureToolchain: () => ipcRenderer.invoke('toolchain:ensure'),
+//   build: (payload) => ipcRenderer.invoke('project:build', payload),
+//   onToolchainProgress: (cb) => ipcRenderer.on('toolchain:progress', (_, d) => cb(d))
+// });
+
+app.whenReady().then(createWindow);
+
+ipcMain.handle('toolchain:ensure', async () => {
+  if (toolchain) return toolchain;
+  const send = (stage, p) => win.webContents.send('toolchain:progress', { stage, p });
+  const jdkHome = await ensureJDK(p => send('jdk', p));
+  const sdkHome = await ensureSDK(jdkHome, p => send('sdk', p));
+  toolchain = { jdkHome, sdkHome };
+  return toolchain;
+});
+
+ipcMain.handle('project:build', async (_, { javaCode, projectName }) => {
+  if (!toolchain) throw new Error('请先安装工具链');
+  const apkPath = await buildApk({
+    javaCode,
+    projectName: projectName || 'MyApp',
+    jdkHome: toolchain.jdkHome,
+    sdkHome: toolchain.sdkHome,
+    log: msg => win.webContents.send('build:log', msg)
+  });
+  return apkPath;
+});
+javascript
+// main/toolchain/download.js
+const https = require('https');
+const fs = require('fs-extra');
+
+function download(url, dest, onProgress) {
+  return new Promise((resolve, reject) => {
+    const file = fs.createWriteStream(dest);
+    https.get(url, res => {
+      if (res.statusCode !== 200) {
+        reject(new Error(`下载失败 HTTP ${res.statusCode}: ${url}`));
+        return;
+      }
+      const total = parseInt(res.headers['content-length'] || '0', 10);
+      let received = 0;
+      res.on('data', chunk => {
+        received += chunk.length;
+        file.write(chunk);
+        if (total) onProgress?.(received / total);
+      });
+      res.on('end', () => { file.end(); resolve(dest); });
+    }).on('error', err => { fs.remove(dest); reject(err); });
+  });
+}
+
+module.exports = { download };
+javascript
+// main/toolchain/jdk.js
+const { app } = require('electron');
+const fs = require('fs-extra');
+const path = require('path');
+const os = require('os');
+const AdmZip = require('adm-zip');
+const { download } = require('./download');
+
+const JDK_URL = os.platform() === 'win32'
+  ? 'https://github.com/adoptium/temurin17-binaries/releases/download/jdk-17.0.9%2B9/OpenJDK17U-jdk_x64_windows_hotspot_17.0.9_9.zip'
+  : 'https://github.com/adoptium/temurin17-binaries/releases/download/jdk-17.0.9%2B9/OpenJDK17U-jdk_x64_linux_hotspot_17.0.9_9.tar.gz';
+
+async function ensureJDK(onProgress) {
+  const base = path.join(app.getPath('userData'), 'toolchain', 'jdk');
+  const marker = path.join(base, '.home');
+  if (await fs.pathExists(marker)) return fs.readFile(marker, 'utf8');
+
+  await fs.ensureDir(base);
+  const archive = path.join(base, 'jdk.zip');
+  await download(JDK_URL, archive, onProgress);
+
+  const zip = new AdmZip(archive);
+  zip.extractAllTo(base, true);
+  const entries = await fs.readdir(base);
+  const jdkDir = entries.find(e => e.startsWith('jdk-') && fs.statSync(path.join(base, e)).isDirectory());
+  if (!jdkDir) throw new Error('JDK 解压后未找到目录');
+  const jdkHome = path.join(base, jdkDir);
+  await fs.writeFile(marker, jdkHome);
+  await fs.remove(archive);
+  return jdkHome;
+}
+
+module.exports = { ensureJDK };
+javascript
+// main/toolchain/sdk.js
+const { app } = require('electron');
+const fs = require('fs-extra');
+const path = require('path');
+const os = require('os');
+const AdmZip = require('adm-zip');
+const { execFile } = require('child_process');
+const { download } = require('./download');
+
+const CMDLINE_URL = os.platform() === 'win32'
+  ? 'https://dl.google.com/android/repository/commandlinetools-win-11076708_latest.zip'
+  : 'https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip';
+
+const BUILD_TOOLS_VERSION = '33.0.2';
+const PLATFORM_VERSION = 'android-33';
+
+function run(cmd, args, env) {
+  return new Promise((resolve, reject) => {
+    execFile(cmd, args, { env: { ...process.env, ...env }, maxBuffer: 20 * 1024 * 1024 },
+      (err, stdout, stderr) => err ? reject(new Error(stderr || stdout)) : resolve(stdout));
+  });
+}
+
+async function ensureSDK(jdkHome, onProgress) {
+  const root = path.join(app.getPath('userData'), 'toolchain', 'android-sdk');
+  const marker = path.join(root, '.ready');
+  if (await fs.pathExists(marker)) return root;
+
+  await fs.ensureDir(root);
+  const zipPath = path.join(root, 'cmdline.zip');
+  onProgress?.(0.1);
+  await download(CMDLINE_URL, zipPath, p => onProgress?.(0.1 + p * 0.3));
+
+  const tmp = path.join(root, '_tmp');
+  new AdmZip(zipPath).extractAllTo(tmp, true);
+  await fs.ensureDir(path.join(root, 'cmdline-tools'));
+  await fs.move(path.join(tmp, 'cmdline-tools'), path.join(root, 'cmdline-tools', 'latest'));
+  await fs.remove(tmp);
+  await fs.remove(zipPath);
+
+  const sdkmanager = path.join(root, 'cmdline-tools', 'latest', 'bin',
+    os.platform() === 'win32' ? 'sdkmanager.bat' : 'sdkmanager');
+  const env = { JAVA_HOME: jdkHome, ANDROID_HOME: root, ANDROID_SDK_ROOT: root };
+
+  // 写入 license 文件，避免交互
+  const licDir = path.join(root, 'licenses');
+  await fs.ensureDir(licDir);
+  await fs.writeFile(path.join(licDir, 'android-sdk-license'),
+    '\n8933bad161af4178b1185d1a37fbf41ea5269c55\nd56f5187479451eabf01fb78af6dfcb131a6481e\n');
+
+  onProgress?.(0.5);
+  await run(sdkmanager, ['--sdk_root=' + root, '--licenses'], env).catch(() => {});
+
+  onProgress?.(0.7);
+  await run(sdkmanager, [
+    '--sdk_root=' + root,
+    `platforms;${PLATFORM_VERSION}`,
+    `build-tools;${BUILD_TOOLS_VERSION}`
+  ], env);
+
+  // 验证
+  const bt = path.join(root, 'build-tools', BUILD_TOOLS_VERSION);
+  for (const t of ['aapt2', 'd8', 'zipalign', 'apksigner']) {
+    const ext = os.platform() === 'win32' ? '.bat' : '';
+    if (!await fs.pathExists(path.join(bt, t + ext))) {
+      throw new Error(`缺少工具 ${t}`);
+    }
+  }
+
+  await fs.writeFile(marker, 'ok');
+  onProgress?.(1);
+  return root;
+}
+
+module.exports = { ensureSDK, BUILD_TOOLS_VERSION, PLATFORM_VERSION };
+打包核心
+javascript
+// main/builder/keystore.js
+const fs = require('fs-extra');
+const path = require('path');
+const crypto = require('crypto');
+const { execFile } = require('child_process');
+
+function run(cmd, args) {
+  return new Promise((resolve, reject) => {
+    execFile(cmd, args, err => err ? reject(err) : resolve());
+  });
+}
+
+async function ensureKeystore(projectDir, jdkHome) {
+  const ksPath = path.join(projectDir, '.keystore');
+  const metaPath = path.join(projectDir, '.keystore.json');
+  if (await fs.pathExists(ksPath)) {
+    return { path: ksPath, ...(await fs.readJson(metaPath)) };
+  }
+  const password = crypto.randomBytes(8).toString('hex');
+  const alias = 'coco';
+  const keytool = path.join(jdkHome, 'bin', process.platform === 'win32' ? 'keytool.exe' : 'keytool');
+  await run(keytool, [
+    '-genkeypair', '-v',
+    '-keystore', ksPath, '-alias', alias,
+    '-keyalg', 'RSA', '-keysize', '2048', '-validity', '10000',
+    '-storepass', password, '-keypass', password,
+    '-dname', 'CN=CoCo, OU=App, O=CoCo, L=CN, ST=CN, C=CN'
+  ]);
+  await fs.writeJson(metaPath, { password, alias });
+  return { path: ksPath, password, alias };
+}
+
+module.exports = { ensureKeystore };
+javascript
+// main/builder/build.js
+const fs = require('fs-extra');
+const path = require('path');
+const os = require('os');
+const { execFile } = require('child_process');
+const { ensureKeystore } = require('./keystore');
+const { BUILD_TOOLS_VERSION, PLATFORM_VERSION } = require('../toolchain/sdk');
+
+function run(cmd, args, env) {
+  return new Promise((resolve, reject) => {
+    execFile(cmd, args, { env: { ...process.env, ...env }, maxBuffer: 20 * 1024 * 1024 },
+      (err, stdout, stderr) => err ? reject(new Error(`${cmd}\n${stderr}\n${stdout}`)) : resolve(stdout));
+  });
+}
+
+async function listFiles(dir, ext) {
+  const out = [];
+  async function walk(d) {
+    for (const e of await fs.readdir(d)) {
+      const p = path.join(d, e);
+      const st = await fs.stat(p);
+      if (st.isDirectory()) await walk(p);
+      else if (p.endsWith(ext)) out.push(p);
+    }
+  }
+  await walk(dir);
+  return out;
+}
+
+async function buildApk({ javaCode, projectName, jdkHome, sdkHome, log }) {
+  const work = path.join(os.tmpdir(), 'coco-build-' + Date.now());
+  await fs.ensureDir(work);
+  const bt = path.join(sdkHome, 'build-tools', BUILD_TOOLS_VERSION);
+  const androidJar = path.join(sdkHome, 'platforms', PLATFORM_VERSION, 'android.jar');
+  const env = { JAVA_HOME: jdkHome };
+  const exe = n => path.join(bt, process.platform === 'win32' ? n + '.bat' : n);
+
+  try {
+    // 1. 复制模板
+    const tpl = path.join(__dirname, '../../templates');
+    await fs.copy(path.join(tpl, 'res'), path.join(work, 'res'));
+    await fs.copy(path.join(tpl, 'AndroidManifest.xml'), path.join(work, 'AndroidManifest.xml'));
+
+    // 2. 写入生成的 Java
+    const pkgDir = path.join(work, 'src', 'com', 'coco', 'generated');
+    await fs.ensureDir(pkgDir);
+    await fs.writeFile(path.join(pkgDir, 'MainActivity.java'), javaCode);
+    log('Java 源码已写入');
+
+    // 3. aapt2 compile
+    const flat = path.join(work, 'flat');
+    await fs.ensureDir(flat);
+    await run(exe('aapt2'), ['compile', '--dir', path.join(work, 'res'), '-o', flat], env);
+    log('aapt2 compile 完成');
+
+    // 4. aapt2 link → resources.apk + R.java
+    const genDir = path.join(work, 'gen');
+    const resApk = path.join(work, 'resources.apk');
+    const flats = await listFiles(flat, '.flat');
+    await run(exe('aapt2'), [
+      'link', '-o', resApk,
+      '-I', androidJar,
+      '--manifest', path.join(work, 'AndroidManifest.xml'),
+      '--java', genDir,
+      '--auto-add-overlay',
+      ...flats
+    ], env);
+    log('aapt2 link 完成');
+
+    // 5. javac
+    const classes = path.join(work, 'classes');
+    await fs.ensureDir(classes);
+    const javaFiles = [
+      ...(await listFiles(path.join(work, 'src'), '.java')),
+      ...(await listFiles(genDir, '.java'))
+    ];
+    const javac = path.join(jdkHome, 'bin', process.platform === 'win32' ? 'javac.exe' : 'javac');
+    await run(javac, [
+      '-source', '1.8', '-target', '1.8',
+      '-classpath', androidJar,
+      '-d', classes,
+      ...javaFiles
+    ], env);
+    log('javac 完成');
+
+    // 6. d8
+    const dexDir = path.join(work, 'dex');
+    await fs.ensureDir(dexDir);
+    const classFiles = await listFiles(classes, '.class');
+    await run(exe('d8'), [
+      '--lib', androidJar,
+      '--min-api', '21',
+      '--output', dexDir,
+      ...classFiles
+    ], env);
+    log('d8 完成');
+
+    // 7. 组装 unsigned.apk：resources.apk + classes.dex
+    const unsigned = path.join(work, 'unsigned.apk');
+    await fs.copy(resApk, unsigned);
+    // 用 AdmZip 追加 classes.dex
+    const AdmZip = require('adm-zip');
+    const zip = new AdmZip(unsigned);
+    zip.addLocalFile(path.join(dexDir, 'classes.dex'));
+    zip.writeZip(unsigned);
+    log('APK 组装完成');
+
+    // 8. zipalign
+    const aligned = path.join(work, 'aligned.apk');
+    await run(exe('zipalign'), ['-f', '4', unsigned, aligned], env);
+    log('zipalign 完成');
+
+    // 9. apksigner
+    const projectDir = path.join(require('electron').app.getPath('userData'), 'projects', projectName);
+    await fs.ensureDir(projectDir);
+    const ks = await ensureKeystore(projectDir, jdkHome);
+    const finalApk = path.join(projectDir, `${projectName}.apk`);
+    await run(exe('apksigner'), [
+      'sign',
+      '--ks', ks.path,
+      '--ks-pass', `pass:${ks.password}`,
+      '--ks-key-alias', ks.alias,
+      '--key-pass', `pass:${ks.password}`,
+      '--v1-signing-enabled', 'true',
+      '--v2-signing-enabled', 'true',
+      '--out', finalApk,
+      aligned
+    ], env);
+    log('apksigner 完成：' + finalApk);
+    return finalApk;
+  } finally {
+    await fs.remove(work).catch(() => {});
+  }
+}
+
+module.exports = { buildApk };
+模板文件
+xml
+<!-- templates/AndroidManifest.xml -->
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.coco.generated">
+    <uses-sdk android:minSdkVersion="21" android:targetSdkVersion="33" />
+    <application android:label="CoCo App">
+        <activity android:name=".MainActivity"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>
+xml
+<!-- templates/res/layout/main.xml -->
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:orientation="vertical"
+    android:padding="16dp">
+    <TextView android:id="@+id/tv1"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:text="Hello CoCo"
+        android:textSize="20sp" />
+    <Button android:id="@+id/btn1"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:text="点我" />
+</LinearLayout>
+java
+// templates/java/MainActivity.java.tpl
+package com.coco.generated;
+
+import android.app.Activity;
+import android.os.Bundle;
+import android.widget.*;
+import android.view.View;
+
+public class MainActivity extends Activity {
+    {{DEFINITIONS}}
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        setContentView(R.layout.main);
+        {{ON_CREATE}}
+    }
+}
+渲染进程：Blockly 积木与 Java 生成器
+html
+<!-- renderer/index.html -->
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="UTF-8">
+  <title>CoCo Desktop</title>
+  <script src="../node_modules/blockly/blockly_compressed.js"></script>
+  <script src="../node_modules/blockly/blocks_compressed.js"></script>
+  <script src="../node_modules/blockly/msg/zh-hans.js"></script>
+  <style>
+    body { margin:0; display:flex; height:100vh; font-family:sans-serif; }
+    #blocklyDiv { flex:1; }
+    #sidebar { width:280px; border-left:1px solid #ddd; padding:16px; display:flex; flex-direction:column; gap:12px; }
+    #log { flex:1; background:#1e1e1e; color:#0f0; font-size:12px; padding:8px; overflow:auto; white-space:pre-wrap; }
+    button { padding:10px; cursor:pointer; }
+  </style>
+</head>
+<body>
+  <div id="blocklyDiv"></div>
+  <div id="sidebar">
+    <button id="btnToolchain">1. 安装工具链</button>
+    <button id="btnBuild">2. 打包 APK</button>
+    <div id="log"></div>
+  </div>
+  <xml id="toolbox" style="display:none">
+    <category name="事件" colour="120">
+      <block type="event_btn_click"></block>
+    </category>
+    <category name="控件" colour="200">
+      <block type="set_text"></block>
+    </category>
+  </xml>
+  <script src="blocks.js"></script>
+  <script src="generator.js"></script>
+  <script>
+    const logEl = document.getElementById('log');
+    const log = m => { logEl.textContent += m + '\n'; logEl.scrollTop = logEl.scrollHeight; };
+
+    window.api.onToolchainProgress(d => log(`工具链 ${d.stage}: ${(d.p*100).toFixed(0)}%`));
+
+    document.getElementById('btnToolchain').onclick = async () => {
+      log('开始安装工具链...');
+      try { await window.api.ensureToolchain(); log('工具链就绪'); }
+      catch (e) { log('失败: ' + e.message); }
+    };
+
+    document.getElementById('btnBuild').onclick = async () => {
+      const code = window.generateJava();
+      log('生成的 Java:\n' + code);
+      try {
+        const apk = await window.api.build({ javaCode: code, projectName: 'DemoApp' });
+        log('APK 输出: ' + apk);
+      } catch (e) { log('打包失败: ' + e.message); }
+    };
+  </script>
+</body>
+</html>
+javascript
+// renderer/blocks.js
+Blockly.defineBlocksWithJsonArray([
+  {
+    "type": "event_btn_click",
+    "message0": "当按钮 %1 被点击",
+    "args0": [{ "type": "field_dropdown", "name": "BTN_ID",
+      "options": [["btn1", "btn1"]] }],
+    "message1": "%1",
+    "args1": [{ "type": "input_statement", "name": "DO" }],
+    "colour": 120,
+    "tooltip": "按钮点击事件"
+  },
+  {
+    "type": "set_text",
+    "message0": "设置文本 %1 内容为 %2",
+    "args0": [
+      { "type": "field_dropdown", "name": "CTRL",
+        "options": [["tv1", "tv1"]] },
+      { "type": "input_value", "name": "TEXT", "check": "String" }
+    ],
+    "previousStatement": null,
+    "nextStatement": null,
+    "colour": 200,
+    "tooltip": "修改文本控件内容"
+  }
+]);
+
+// 注入到页面
+const workspace = Blockly.inject('blocklyDiv', {
+  toolbox: document.getElementById('toolbox'),
+  grid: { spacing: 20, length: 3, colour: '#ccc', snap: true },
+  zoom: { controls: true, wheel: true }
+});
+window.workspace = workspace;
+javascript
+// renderer/generator.js
+class JavaGenerator extends Blockly.CodeGenerator {
+  constructor() {
+    super('Java');
+    this.definitions_ = {};
+  }
+  init(workspace) {
+    this.definitions_ = {};
+    this.variableMap_ = this.createVariableMap(workspace);
+  }
+  finish(code) {
+    return Object.values(this.definitions_).join('\n') + '\n' + code;
+  }
+}
+
+const gen = new JavaGenerator();
+
+gen.forBlock['event_btn_click'] = function(block, generator) {
+  const btnId = block.getFieldValue('BTN_ID');
+  const body = generator.statementToCode(block, 'DO') || '';
+  return `findViewById(R.id.${btnId}).setOnClickListener(v -> {\n${body}});\n`;
+};
+
+gen.forBlock['set_text'] = function(block, generator) {
+  const ctrl = block.getFieldValue('CTRL');
+  const text = generator.valueToCode(block, 'TEXT', 0) || '""';
+  return `((TextView)findViewById(R.id.${ctrl})).setText(${text});\n`;
+};
+
+// 文本字面量积木（Blockly 自带 text 积木的生成器）
+gen.forBlock['text'] = function(block) {
+  return [`"${block.getFieldValue('TEXT').replace(/"/g, '\\"')}"`, 0];
+};
+
+// 暴露给页面调用
+window.generateJava = function() {
+  gen.init(window.workspace);
+  const oncreate = gen.blockToCode(window.workspace.getTopBlocks(true)
+    .filter(b => b.type !== 'text')) || '';
+  const definitions = Object.values(gen.definitions_).join('\n');
+
+  // 读取模板并替换
+  const tpl = `package com.coco.generated;
+
+import android.app.Activity;
+import android.os.Bundle;
+import android.widget.*;
+import android.view.View;
+
+public class MainActivity extends Activity {
+    {{DEFINITIONS}}
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        setContentView(R.layout.main);
+        {{ON_CREATE}}
+    }
+}`;
+  return tpl.replace('{{DEFINITIONS}}', definitions)
+            .replace('{{ON_CREATE}}', oncreate);
+};
