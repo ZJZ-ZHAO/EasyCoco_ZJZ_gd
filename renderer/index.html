@@ -83,6 +83,7 @@
   <div id="rightPanel">
     <div class="toolbar" style="padding:10px 14px;">
       <button id="btnToolchain" style="flex:1;">1. 安装工具链</button>
+      <button id="btnSetPaths" style="flex:1; margin-left:8px;">手动设置路径</button>
       <button id="btnBuild" style="flex:1; margin-left:8px;">2. 打包 APK</button>
     </div>
     <div id="propPanel"></div>
@@ -127,7 +128,7 @@
       log(`工具链 ${data.stage}: ${(data.p * 100).toFixed(0)}%`));
     window.api.onBuildLog(message => log(message));
 
-    <!-- 选项卡切换 -->
+    // 选项卡切换
     function switchTab(name) {
       document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
       const active = name === 'design'
@@ -199,6 +200,20 @@
         log('工具链就绪');
       } catch (e) {
         log('失败: ' + e.message);
+      }
+    };
+
+    document.getElementById('btnSetPaths').onclick = async () => {
+      const jdkHome = await window.api.selectJdk();
+      if (!jdkHome) return;
+      const sdkHome = await window.api.selectSdk();
+      if (!sdkHome) return;
+      log('设置工具链路径...');
+      try {
+        await window.api.setToolchainPaths(jdkHome, sdkHome);
+        log('工具链路径已设置');
+      } catch (e) {
+        log('设置失败: ' + e.message);
       }
     };
 

@@ -38,13 +38,6 @@ Blockly.defineBlocksWithJsonArray([
     colour: 120,
     tooltip: '按钮点击事件'
   },
-  {
-    type: 'event_on_create',
-    message0: '当打开屏幕时',
-    args1: [{ type: 'input_statement', name: 'DO' }],
-    colour: 120,
-    tooltip: 'Activity 创建时触发'
-  },
   // ========== 控件操作 ==========
   {
     type: 'set_text',
@@ -149,12 +142,37 @@ Blockly.defineBlocksWithJsonArray([
   }
 ]);
 
+// 使用 JavaScript 方式定义 event_on_create，确保 DO 语句槽位正确显示
+Blockly.Blocks['event_on_create'] = {
+  init: function() {
+    this.appendDummyInput()
+        .appendField('当打开屏幕时');
+    this.appendStatementInput('DO');
+    this.setInputsInline(false);
+    this.setColour(120);
+    this.setTooltip('Activity 创建时触发');
+    this.setPreviousStatement(false);
+    this.setNextStatement(false);
+  }
+};
+
 // Blockly 工作区（按需初始化，避免在隐藏容器中计算尺寸为 0）
 let workspace = null;
 
 function initBlocks() {
   if (workspace) return workspace;
   try {
+    // 确保块定义已注册
+    const eventBlock = Blockly.Blocks['event_on_create'];
+    console.log('event_on_create 块定义:', eventBlock ? '已注册' : '未注册');
+    if (eventBlock) {
+      console.log('event_on_create inputList:', eventBlock.init ? '有 init 方法' : '无 init 方法');
+    }
+    if (!eventBlock) {
+      console.error('event_on_create 块未注册，可用块:', Object.keys(Blockly.Blocks).join(', '));
+      return null;
+    }
+
     workspace = Blockly.inject('blocklyDiv', {
       toolbox: document.getElementById('toolbox'),
       grid: { spacing: 20, length: 3, colour: '#ccc', snap: true },
@@ -166,15 +184,18 @@ function initBlocks() {
     });
     window.workspace = workspace;
 
-    // 创建默认积木块
-    const event = workspace.newBlock('event_btn_click');
+    console.log('Blockly 工作区初始化成功，可用事件块:',
+      Object.keys(Blockly.Blocks).filter(k => k.startsWith('event_')).join(', '));
+
+    // 创建默认积木块：展示事件 + 控件的联动
+    const eventOnCreate = workspace.newBlock('event_on_create');
     const setText = workspace.newBlock('set_text');
     const text = workspace.newBlock('text');
     text.setFieldValue('Hello CoCo!', 'TEXT');
     setText.getInput('TEXT').connection.connect(text.outputConnection);
-    event.getInput('DO').connection.connect(setText.previousConnection);
-    [text, setText, event].forEach(block => block.initSvg());
-    event.render();
+    eventOnCreate.getInput('DO').connection.connect(setText.previousConnection);
+    [text, setText, eventOnCreate].forEach(block => block.initSvg());
+    eventOnCreate.render();
 
     return workspace;
   } catch (e) {

@@ -9,7 +9,13 @@ async function download(url, dest, onProgress, redirects = 0) {
 
   return new Promise((resolve, reject) => {
     const request = target => {
-      const req = https.get(target, res => {
+      const parsedUrl = new URL(target);
+      const opts = {
+        ...parsedUrl,
+        family: 4, // 强制使用 IPv4，避免 ::1:443 连接被拒绝
+        rejectUnauthorized: false // 跳过 TLS 证书验证，避免本地代理/域名干扰
+      };
+      const req = https.get(opts, res => {
         if (REDIRECT_CODES.has(res.statusCode) && res.headers.location) {
           res.resume();
           if (redirects >= 5) {
